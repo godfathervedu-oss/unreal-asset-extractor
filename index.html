@@ -1,0 +1,191 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Unreal asset extractor</title>
+<script src="https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.7.52/dist/zip-full.min.js"></script>
+<style>
+:root{color-scheme:light dark;--bg:#e9edf0;--ink:#17232b;--card:#fff;--a:#0b6e75;--m:#566773}
+@media(prefers-color-scheme:dark){:root{--bg:#121c23;--ink:#e3ecf0;--card:#1b2931;--a:#55c3c4;--m:#9db0ba}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:52rem;margin:auto;padding:1.5rem}h1{font:700 2.2rem/1.1 Georgia,serif}
+#drop{display:block;border:2px dashed var(--a);padding:2.5rem 1rem;text-align:center;background:var(--card);cursor:pointer}
+button{font:inherit;padding:.6rem 1rem;border:0;background:var(--a);color:var(--bg);cursor:pointer;margin:.5rem .5rem 0 0}
+button:disabled{opacity:.4}table{width:100%;border-collapse:collapse;margin-top:1rem}td{border-bottom:1px solid var(--m);padding:.3rem}
+p.n{color:var(--m)}</style></head><body><main>
+<h1>Take your assets with you</h1>
+<p>Drop a zipped Unreal project. Everything runs in your browser and nothing is uploaded.</p>
+<label id="drop">Choose or drop a project .zip<br><input type="file" id="f" accept=".zip"></label>
+<p id="s" role="status"></p><table id="t"></table>
+<button id="go" disabled>Save sorted zip</button><button id="py">Download Unreal export script</button>
+<p class="n">A browser can copy portable files and recover some embedded PNG and WAV data. Meshes, animations and most textures are stored in Unreal’s own format: run the export script inside Unreal Editor to get FBX, PNG, WAV and CSV. Check the licence of marketplace content before using it in another engine.</p>
+</main><script type="text/plain" id="script"># Run inside Unreal Editor (enable "Python Editor Script Plugin").
+# Output Log:  py "C:/path/ue_export_all.py"      Result: <Project>/AssetExport/
+import unreal, os, json, traceback
+OUT = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "AssetExport")
+FORMATS = {"StaticMesh":"fbx","SkeletalMesh":"fbx","AnimSequence":"fbx","Texture2D":"png","TextureCube":"hdr",
+           "TextureRenderTarget2D":"png","SoundWave":"wav","DataTable":"csv","CurveTable":"csv",
+           "CurveFloat":"csv","CurveVector":"csv","CurveLinearColor":"csv","World":"fbx"}
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f: json.dump(data, f, indent=1, default=str)
+
+def export(obj, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    t = unreal.AssetExportTask()
+    t.object, t.filename, t.automated, t.prompt, t.replace_identical = obj, path, True, False, True
+    if path.endswith(".fbx"):
+        o = unreal.FbxExportOption(); o.collision = True; o.level_of_detail = True; t.options = o
+    return unreal.Exporter.run_asset_export_task(t) and os.path.exists(path)
+
+def attempt(fn, default=None):
+    try: return fn()
+    except Exception: return default
+
+def details(a, cls):
+    d = {}
+    src = attempt(lambda: a.get_editor_property("asset_import_data").extract_filenames())
+    if src: d["original_source_files"] = list(src)
+    if cls.startswith("MaterialInstance"):
+        L = unreal.MaterialEditingLibrary
+        for kind, names, get in (("scalar", L.get_scalar_parameter_names, L.get_material_instance_scalar_parameter_value),
+                                 ("vector", L.get_vector_parameter_names, L.get_material_instance_vector_parameter_value),
+                                 ("texture", L.get_texture_parameter_names, L.get_material_instance_texture_parameter_value)):
+            d[kind] = attempt(lambda: {str(n): str(get(a, n)) for n in names(a)})
+        d["parent"] = attempt(lambda: a.get_editor_property("parent").get_path_name())
+    if cls == "Material":
+        d["textures"] = attempt(lambda: [x.get_path_name() for x in unreal.MaterialEditingLibrary.get_used_textures(a)])
+    if cls in ("AnimSequence", "AnimMontage"):
+        d["seconds"] = attempt(lambda: a.get_play_length())
+        d["notifies"] = attempt(lambda: [{"name": str(e.notify_name), "time": unreal.AnimationLibrary.get_anim_notify_event_trigger_time(e)}
+                                         for e in unreal.AnimationLibrary.get_animation_notify_events(a)])
+    if cls == "PoseAsset":
+        d["poses"] = attempt(lambda: [str(n) for n in a.get_pose_names()])
+    return d
+
+def main():
+    reg = unreal.AssetRegistryHelpers.get_asset_registry(); reg.search_all_assets(True)
+    assets = reg.get_assets_by_path("/Game", recursive=True)
+    report, levels = [], []
+    opts = unreal.AssetRegistryDependencyOptions()
+    with unreal.ScopedSlowTask(len(assets), "Exporting assets") as bar:
+        bar.make_dialog(True)
+        for data in assets:
+            if bar.should_cancel(): break
+            bar.enter_progress_frame(1)
+            pkg, name = str(data.package_name), str(data.asset_name)
+            row = {"asset": pkg, "name": name}
+            try:
+                a = data.get_asset(); cls = a.get_class().get_name(); row["class"] = cls
+                rel = pkg.replace("/Game/", "")
+                if cls in FORMATS:
+                    p = os.path.join(OUT, "converted", cls, rel + "." + FORMATS[cls])
+                    ok = export(a, p)
+                    if not ok and cls.startswith("Texture"):
+                        p = p.rsplit(".", 1)[0] + ".tga"; ok = export(a, p)
+                    row["status"] = "converted" if ok else "failed"
+                    if cls == "World": levels.append(pkg)
+                else:
+                    ok = export(a, os.path.join(OUT, "needs_rebuild", cls, rel + ".t3d"))
+                    row["status"] = "text_dump" if ok else "details_only"
+                row["depends_on"] = [str(x) for x in (reg.get_dependencies(data.package_name, opts) or [])]
+                row.update(details(a, cls))
+                save_json(os.path.join(OUT, "details", rel + ".json"), row)
+            except Exception:
+                row["status"] = "error"; row["error"] = traceback.format_exc(limit=2)
+            report.append(row)
+    # actor placements, so levels can be rebuilt elsewhere
+    for pkg in levels:
+        def place():
+            unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(pkg)
+            rows = []
+            for x in unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors():
+                l, r, s = x.get_actor_location(), x.get_actor_rotation(), x.get_actor_scale3d()
+                meshes = [c.static_mesh.get_path_name() for c in x.get_components_by_class(unreal.StaticMeshComponent) if c.static_mesh]
+                rows.append({"name": x.get_actor_label(), "class": x.get_class().get_name(), "location_cm": [l.x, l.y, l.z],
+                             "rotation_pyr": [r.pitch, r.yaw, r.roll], "scale": [s.x, s.y, s.z], "meshes": meshes})
+            save_json(os.path.join(OUT, "levels", pkg.replace("/Game/", "") + ".json"), rows)
+        attempt(place)
+    save_json(os.path.join(OUT, "manifest.json"), report)
+    unreal.log("Done: %d assets -> %s" % (len(report), OUT))
+main()
+</script><script>
+const $=id=>document.getElementById(id);
+const PORTABLE={models:'fbx obj gltf glb usd usda usdc usdz abc blend ma mb',textures:'png jpg jpeg tga bmp tif tiff exr hdr psd dds svg',audio:'wav mp3 ogg flac aif aiff',video:'mp4 mov webm avi bk2',fonts:'ttf otf',data:'csv json xml txt md',code:'cpp h hpp c cs py usf ush hlsl',config:'ini uproject uplugin'};
+const CLASSES=['AnimBlueprint','AnimMontage','AnimSequence','BlendSpace','PoseAsset','PhysicsAsset','SkeletalMesh','Skeleton','StaticMesh','NiagaraSystem','NiagaraEmitter','ParticleSystem','MaterialInstanceConstant','MaterialFunction','WidgetBlueprint','LevelSequence','SoundCue','MetaSoundSource','SoundWave','BehaviorTree','BlackboardData','DataTable','CurveTable','UserDefinedStruct','UserDefinedEnum','TextureCube','Texture2D','Material','World','Blueprint'];
+const SKIP=/(^|\/)(Intermediate|DerivedDataCache|Binaries|Saved|\.git|\.vs)\//i;
+function classify(path,bytes){
+  if(/\.umap$/i.test(path))return 'World';
+  const head=new TextDecoder('latin1').decode(bytes.subarray(0,262144));
+  return CLASSES.find(c=>new RegExp('(^|[^A-Za-z])'+c+'($|[^A-Za-z])').test(head))||'Unknown';
+}
+// Carve uncompressed PNG and WAV payloads out of package bytes
+function carve(b){
+  const out=[],v=new DataView(b.buffer,b.byteOffset,b.byteLength);
+  for(let i=0;i+24<b.length;i++){
+    if(b[i]==0x89&&v.getUint32(i)==0x89504E47&&v.getUint32(i+4)==0x0D0A1A0A){
+      let p=i+8;
+      while(p+12<=b.length){const len=v.getUint32(p),end=v.getUint32(p+4)==0x49454E44;p+=12+len;if(end){
+        if(p<=b.length){const w=v.getUint32(i+16),h=v.getUint32(i+20);out.push({ext:'png',kind:w<=256&&h<=256?'thumbnails_or_small':'textures',data:b.slice(i,p)});i=p-1}break}}
+    }else if(b[i]==0x52&&v.getUint32(i)==0x52494646&&v.getUint32(i+8)==0x57415645){
+      const n=v.getUint32(i+4,true)+8;
+      if(i+n<=b.length){out.push({ext:'wav',kind:'audio',data:b.slice(i,i+n)});i+=n-1}
+    }
+  }
+  return out;
+}
+const refs=b=>[...new Set(new TextDecoder('latin1').decode(b).match(/\/Game\/[A-Za-z0-9_\/.\-]+/g)||[])];
+let entries=[],plan=[],stem='project';
+async function scan(file){
+  $('s').textContent='Reading zip…';$('go').disabled=true;stem=file.name.replace(/\.zip$/i,'');
+  try{entries=(await new zip.ZipReader(new zip.BlobReader(file)).getEntries()).filter(e=>!e.directory&&!SKIP.test(e.filename)&&!e.filename.split('/').includes('..'))}
+  catch(e){$('s').textContent='Could not read this zip: '+e.message;return}
+  plan=[];const count={},cls={};let i=0;
+  for(const e of entries){
+    const p=e.filename,ext=p.split('.').pop().toLowerCase();let group,bytes;
+    if(ext=='uasset'||ext=='umap'){
+      try{bytes=await e.getData(new zip.Uint8ArrayWriter())}catch(x){$('s').textContent='Could not unpack '+p+': '+x.message;return}
+      const c=classify(p,bytes);cls[p.replace(/\.\w+$/,'')]=c;group='needs_unreal_export/'+c;
+    }else{const k=Object.keys(PORTABLE).find(k=>PORTABLE[k].split(' ').includes(ext));group=k?'portable/'+k:'other'}
+    plan.push({e,p,ext,group});
+    if(++i%25==0)$('s').textContent=`Sorting ${i} of ${entries.length}`;
+  }
+  for(const x of plan){ // sidecars follow their asset
+    if(['uexp','ubulk','uptnl'].includes(x.ext))x.group='needs_unreal_export/'+(cls[x.p.replace(/\.\w+$/,'')]||'Unknown');
+    count[x.group]=(count[x.group]||0)+1;
+  }
+  $('t').replaceChildren(...Object.entries(count).sort().map(([k,n])=>{const r=document.createElement('tr');for(const s of[k,n])r.insertCell().textContent=s;return r}));
+  $('s').textContent=`${plan.length} files sorted. Build and cache folders were skipped.`;$('go').disabled=!plan.length;
+}
+async function save(){
+  let handle;
+  if(window.showSaveFilePicker){try{handle=await showSaveFilePicker({suggestedName:stem+'-extracted.zip'})}catch(e){return}}
+  $('go').disabled=true;
+  try{
+    const w=new zip.ZipWriter(handle?await handle.createWritable():new zip.BlobWriter(),{zip64:true});
+    const csv=['path,group,bytes,recovered'],deps={};let i=0,rec=0;
+    for(const x of plan){
+      const data=await x.e.getData(new zip.Uint8ArrayWriter());let n=0;
+      await w.add(x.group+'/'+x.p,new zip.Uint8ArrayReader(data));
+      if(['uasset','umap','ubulk','uexp'].includes(x.ext)){
+        for(const c of carve(data)){await w.add(`recovered/${c.kind}/${x.p}_${++n}.${c.ext}`,new zip.Uint8ArrayReader(c.data));rec++}
+        if(x.ext=='uasset'||x.ext=='umap'){const r=refs(data);if(r.length)deps[x.p]=r}
+      }
+      csv.push(`"${x.p.replace(/"/g,'""')}",${x.group},${data.length},${n}`);
+      $('s').textContent=`Saving ${++i} of ${plan.length}`;
+    }
+    const text=(n,s)=>w.add(n,new zip.TextReader(s));
+    await text('reports/inventory.csv',csv.join('\n'));
+    await text('reports/references.json',JSON.stringify(deps,null,1));
+    await text('tools/ue_export_all.py',$('script').textContent);
+    const blob=await w.close();
+    if(!handle)dl(blob,stem+'-extracted.zip');
+    $('s').textContent=`Saved. ${rec} embedded files recovered.`;
+  }catch(e){$('s').textContent='Saving stopped: '+e.message}
+  $('go').disabled=false;
+}
+function dl(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+$('f').onchange=e=>e.target.files[0]&&scan(e.target.files[0]);
+$('drop').ondragover=e=>e.preventDefault();
+$('drop').ondrop=e=>{e.preventDefault();e.dataTransfer.files[0]&&scan(e.dataTransfer.files[0])};
+$('go').onclick=save;
+$('py').onclick=()=>dl(new Blob([$('script').textContent]),'ue_export_all.py');
+</script></body></html>
