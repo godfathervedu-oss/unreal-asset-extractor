@@ -14,7 +14,7 @@ p.n{color:var(--m)}</style></head><body><main>
 <p>Drop a zipped Unreal project. Everything runs in your browser and nothing is uploaded.</p>
 <label id="drop">Choose or drop a project .zip<br><input type="file" id="f" accept=".zip"></label>
 <p id="s" role="status"></p><table id="t"></table>
-<button id="go" disabled>Save sorted zip</button><button id="py">Download Unreal export script</button>
+<input id="q" type="search" placeholder="Search files or types"><div id="list"></div><button id="go" disabled>Save sorted zip</button><button id="py">Download Unreal export script</button>
 <p class="n">A browser can copy portable files and recover some embedded PNG and WAV data. Meshes, animations and most textures are stored in Unreal’s own format: run the export script inside Unreal Editor to get FBX, PNG, WAV and CSV. Check the licence of marketplace content before using it in another engine.</p>
 </main><script type="text/plain" id="script"># Run inside Unreal Editor (enable "Python Editor Script Plugin").
 # Output Log:  py "C:/path/ue_export_all.py"      Result: <Project>/AssetExport/
@@ -115,7 +115,26 @@ const SKIP=/(^|\/)(Intermediate|DerivedDataCache|Binaries|Saved|\.git|\.vs)\//i;
 function classify(path,bytes){
   if(/\.umap$/i.test(path))return 'World';
   const head=new TextDecoder('latin1').decode(bytes.subarray(0,262144));
+  const stem=path.split('/').pop().replace(/\.\w+$/,'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const m=head.match(new RegExp(stem+'\\x00[\\s\\S]{4}(?:/Script/\\w+\\.)?('+CLASSES.join('|')+')\\x00'));
+  if(m)return m[1];
   return CLASSES.find(c=>new RegExp('(^|[^A-Za-z])'+c+'($|[^A-Za-z])').test(head))||'Unknown';
+}
+// Inflate Unreal's zlib chunk blocks (UE4 bulk data)
+async function inflate(b){
+  const out=[],v=new DataView(b.buffer,b.byteOffset,b.byteLength),num=o=>Number(v.getBigUint64(o,true));
+  for(let i=0;i+32<=b.length;i++){
+    if(v.getUint32(i,true)!==0x9E2A83C1||v.getUint32(i+4,true)!==0)continue;
+    const size=num(i+8),total=num(i+24);
+    if(!size||!total||total>5e8)continue;
+    const n=Math.ceil(total/size);let p=i+32+n*16;
+    if(p>b.length)continue;
+    try{const parts=[];
+      for(let k=0;k<n;k++){const len=num(i+32+k*16);parts.push(await new Response(new Blob([b.subarray(p,p+len)]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());p+=len}
+      out.push(new Uint8Array(await new Blob(parts).arrayBuffer()));i=p-1;
+    }catch(e){} // not zlib
+  }
+  return out;
 }
 // Carve uncompressed PNG and WAV payloads out of package bytes
 function carve(b){
@@ -166,8 +185,9 @@ async function save(){
       const data=await x.e.getData(new zip.Uint8ArrayWriter());let n=0;
       await w.add(x.group+'/'+x.p,new zip.Uint8ArrayReader(data));
       if(['uasset','umap','ubulk','uexp'].includes(x.ext)){
-        for(const c of carve(data)){await w.add(`recovered/${c.kind}/${x.p}_${++n}.${c.ext}`,new zip.Uint8ArrayReader(c.data));rec++}
-        if(x.ext=='uasset'||x.ext=='umap'){const r=refs(data);if(r.length)deps[x.p]=r}
+        const found=carve(data);for(const u of await inflate(data))found.push(...carve(u));
+        for(const c of found){await w.add(`recovered/${c.kind}/${x.p}_${++n}.${c.ext}`,new zip.Uint8ArrayReader(c.data));rec++}
+        if(x.ext=='uasset'||x.ext=='umap'){const r=refs(data);const src=new TextDecoder('latin1').decode(data).match(/[A-Za-z0-9_ .:\/\\-]+\.(fbx|FBX|obj|png|PNG|tga|TGA|wav|WAV)/g);if(r.length||src)deps[x.p]={uses:r,importedFrom:[...new Set(src||[])]}}
       }
       csv.push(`"${x.p.replace(/"/g,'""')}",${x.group},${data.length},${n}`);
       $('s').textContent=`Saving ${++i} of ${plan.length}`;
@@ -187,5 +207,6 @@ $('f').onchange=e=>e.target.files[0]&&scan(e.target.files[0]);
 $('drop').ondragover=e=>e.preventDefault();
 $('drop').ondrop=e=>{e.preventDefault();e.dataTransfer.files[0]&&scan(e.dataTransfer.files[0])};
 $('go').onclick=save;
+$('q').oninput=()=>{const q=$('q').value.toLowerCase();$('list').replaceChildren(...(q?plan:[]).filter(x=>(x.group+'/'+x.p).toLowerCase().includes(q)).slice(0,100).map(x=>{const d=document.createElement('div');d.textContent=x.group+': '+x.p;return d}))};
 $('py').onclick=()=>dl(new Blob([$('script').textContent]),'ue_export_all.py');
 </script></body></html>

@@ -1,0 +1,1 @@
+{"name":"unreal-asset-extractor","version":"0.2.0","type":"module","bin":{"ue-extract":"cli.mjs"},"engines":{"node":">=20"},"dependencies":{"@zip.js/zip.js":"2.7.52"}}
