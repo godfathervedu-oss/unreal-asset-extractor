@@ -209,4 +209,4 @@ $('drop').ondrop=e=>{e.preventDefault();e.dataTransfer.files[0]&&scan(e.dataTran
 $('go').onclick=save;
 $('q').oninput=()=>{const q=$('q').value.toLowerCase();$('list').replaceChildren(...(q?plan:[]).filter(x=>(x.group+'/'+x.p).toLowerCase().includes(q)).slice(0,100).map(x=>{const d=document.createElement('div');d.textContent=x.group+': '+x.p;return d}))};
 $('py').onclick=()=>dl(new Blob([$('script').textContent]),'ue_export_all.py');
-</script></body></html>
+</script><script src="convert.js"></script></body></html>

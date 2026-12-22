@@ -12,7 +12,7 @@ Not converted: Niagara effects, Blueprint and animation graph logic, motion matc
 UE4 mesh conversion is unverified. FBX export of large projects can take many minutes.
 
 ## On a phone
-- Sort and recover only: https://godfathervedu-oss.github.io/unreal-asset-extractor/
+- Sort and convert to GLB in the browser: https://godfathervedu-oss.github.io/unreal-asset-extractor/
 - Full conversion (GLB/FBX): https://colab.research.google.com/github/godfathervedu-oss/unreal-asset-extractor/blob/main/colab.ipynb
 
 `Reports/all/coverage.json` shows how many animations were found and converted; `manifest.json` lists each failure.
