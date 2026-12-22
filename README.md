@@ -20,3 +20,13 @@
 | Silvertooth98/ThirdPersonTemplate-UE5 (UE5) | 43 | 0 |
 
 Many recovered images are small editor thumbnails, not source textures.
+
+## UE4 animation to FBX, without Unreal
+    python3 convert/anim2bvh.py project.zip out/          # skeleton + AnimSequence -> BVH (plain Python)
+    pip install bpy==4.2.0                                # needs Python 3.11
+    python convert/bvh2fbx.py -- out/Run.bvh out/Run.fbx  # FBX with a box mannequin
+
+Checked on 14 animations from two public UE4 projects: all converted, re-imported into Blender, and kept bone lengths.
+Not compared side by side with Unreal. UE4 uncooked assets only (not UE5 or packaged games). 30 fps is assumed.
+The mannequin is box geometry built from the bones; the original skinned character mesh is not extracted.
+Epic's mannequin, starter pack and Game Animation Sample content is licensed for Unreal Engine only.
