@@ -1,5 +1,16 @@
 # Unreal asset extractor
 
+## What converts now
+| Content | Output | How far it is checked |
+|---|---|---|
+| UE5 static meshes (guns, props) | GLB, FBX with bpy | A public UE5 project: 11 converted; shape not compared with Unreal |
+| UE5 skeletal meshes with skin weights | GLB, FBX | Same project: 2 converted; deformation not visually checked |
+| UE5 and UE4 animations | GLB (with box figure), FBX | UE5: 68 clips converted, 2 failed |
+| Ragdoll (PhysicsAsset), montages, material instances, Blueprints, level actors | JSON property dumps in `Analysis/` | Values not verified; UE 5.4+ only |
+
+Not converted: Niagara effects, Blueprint and animation graph logic, motion matching, materials' node graphs, packaged games.
+UE4 mesh conversion is unverified. FBX export of large projects can take many minutes.
+
 ## Start here: full pipeline (UE4 and UE5)
     pip install pyooz numpy pillow        # plus bpy==4.2.0 on Python 3.11 for FBX
     python extract.py --ui                # web page at http://127.0.0.1:8765

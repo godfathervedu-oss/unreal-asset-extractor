@@ -6,13 +6,16 @@ I = lambda b, o: struct.unpack_from('<i', b, o)[0]
 def names(b):
     o = 8
     if I(b, 4) != -4: o += 4
-    ver = I(b, o); o += 8                    # UE4 + licensee version
-    legacy, c = I(b, 4), I(b, o); o += 4        # custom versions
+    ver = I(b, o); o += 8
+    if I(b, 4) <= -8: o += 4                  # UE5 version
+    legacy = I(b, 4)
+    if legacy <= -9: o += 24                  # saved hash, header size
+    c = I(b, o); o += 4
     for _ in range(c):
         if legacy <= -6: o += 20
         elif legacy == -2: o += 8
         else: o += 24 + max(I(b, o + 20), 0)
-    o += 4                                   # header size
+    o += 4 if legacy > -9 else 0              # header size
     o += 4 + I(b, o) + 4                     # folder name, package flags
     count, off = I(b, o), I(b, o + 4); out = []; o = off
     for _ in range(count):
@@ -37,9 +40,10 @@ def skeleton(b, nm):
                 if not (-1 <= par < i and (par < 0) == (i == 0) and 0 < l < 200): raise ValueError
                 bones.append((name, par)); o += 16 + l
             if I(b, o) != n: continue
-            pose = [struct.unpack_from('<10f', b, o + 4 + 40 * i) for i in range(n)]
-            if any(abs(sum(v * v for v in p[:4]) - 1) > .01 for p in pose): continue
-            return bones, pose
+            for fmt, size in (('<10d', 80), ('<10f', 40)):
+                if o + 4 + size * n > len(b): continue
+                pose = [struct.unpack_from(fmt, b, o + 4 + size * i) for i in range(n)]
+                if all(abs(sum(v * v for v in p[:4]) - 1) <= .01 for p in pose): return bones, pose
         except (ValueError, struct.error): pass
 
 def tracks(b, nm):

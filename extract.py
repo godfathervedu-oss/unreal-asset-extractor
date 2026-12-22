@@ -4,6 +4,8 @@ UE4/UE5 project zip -> organised zip of usable files. Needs: pip install pyooz n
 import sys, os, re, io, json, zlib, struct, zipfile, tempfile, subprocess, collections, pathlib
 HERE = pathlib.Path(__file__).parent; sys.path.insert(0, str(HERE / 'convert'))
 import anim2bvh as A
+import anim5, scene
+import numpy as np
 SKIP = re.compile(r'(^|/)(Intermediate|DerivedDataCache|Binaries|Saved|\.git|\.vs)/', re.I)
 PORTABLE = {'Models': 'fbx obj gltf glb usd usda usdz abc blend', 'Textures': 'png jpg jpeg tga bmp exr hdr psd dds svg tif',
             'Audio': 'wav mp3 ogg flac', 'Video': 'mp4 mov webm', 'Fonts': 'ttf otf', 'Data': 'csv json xml txt md',
@@ -15,6 +17,7 @@ CLASSES = ('AnimBlueprint AnimMontage AnimSequence BlendSpace1D BlendSpace PoseS
 
 def classify(name, b):
     if name.endswith('.umap'): return 'World'
+    if '__ExternalActors__' in name or '__ExternalObjects__' in name: return 'LevelActor'
     stem = re.escape(pathlib.PurePosixPath(name).stem.encode('latin1', 'ignore'))
     m = re.search(stem + rb'\x00[\s\S]{4}(?:/Script/\w+\.)?(' + '|'.join(CLASSES).encode() + rb')\x00', b)
     if m: return m[1].decode()
@@ -67,11 +70,58 @@ def raw_texture(b, header):
     if mode:
         f = io.BytesIO(); Image.frombytes(mode[0], (w, h), b, 'raw', mode[1]).save(f, 'PNG'); return f.getvalue()
 
+def convert_asset(cls, stem, b, meshes, anims, put, row):
+    try:
+        if cls in ('StaticMesh', 'SkeletalMesh'):
+            for p in payloads(b, []):
+                if scene.fstr('Vertices') in p[:64]:
+                    meshes.append((cls, stem, scene.mesh(p))); break
+        elif cls == 'AnimSequence':
+            nm = A.names(b); t = anim5.parse(b, nm)
+            if not t:
+                raw = A.tracks(b, nm)
+                tn = raw and A.track_names(b, nm, len(raw), set(nm))
+                if tn: t = {n: (np.arange(max(len(k) for k in tr))/30, np.array(tr[0]), np.array(tr[1])) for n, tr in zip(tn, raw)}
+            if t: anims.append((stem, t))
+            else: row['errors'].append('animation data not decoded')
+        if cls in ('PhysicsAsset', 'AnimMontage', 'BlendSpace', 'MaterialInstanceConstant', 'NiagaraSystem', 'PoseSearchDatabase', 'DataTable', 'Blueprint', 'LevelActor'):
+            d = scene.props(b, A.names(b))
+            if d:
+                kind = 'Ragdoll' if cls == 'PhysicsAsset' else cls
+                put(f'Analysis/{kind}/{stem}.json', json.dumps(d, indent=1, default=str))
+    except Exception as e: row['errors'].append(f'{type(e).__name__}: {e}')
+
+def build(meshes, anims, put, man):
+    with tempfile.TemporaryDirectory() as t:
+        used = set()
+        def emit(path, stem, **kw):
+            f = os.path.join(t, 'a.glb')
+            try:
+                scene.glb(f, **kw); put(f'{path}/{stem}.glb', pathlib.Path(f).read_bytes())
+                d = pathlib.Path(t, path, stem + '.glb'); d.parent.mkdir(parents=True, exist_ok=True); d.write_bytes(pathlib.Path(f).read_bytes())
+            except Exception as e: man.append({'file': stem, 'outputs': [], 'errors': [f'export: {e}']})
+        rigs = []
+        for cls, stem, m in meshes:
+            if m['bones']:
+                have = {n for n, _ in m['bones']}
+                mine = [(n, tr) for n, tr in anims if len(set(tr) & have) > .8*len(have)]
+                used.update(n for n, _ in mine); rigs.append(m)
+                emit('Converted/Characters', stem, m=m, bones=m['bones'], pose=m['pose'], anims=mine)
+            else: emit('Converted/Models', stem, m=m)
+        for stem, tr in anims:
+            rig = next((r for r in rigs if len(set(tr) & {n for n, _ in r['bones']}) > .8*len(r['bones'])), None)
+            if rig: emit('Converted/Animations', stem, m=scene.boxman(rig['bones'], rig['pose']), bones=rig['bones'], pose=rig['pose'], anims=[(pathlib.PurePosixPath(stem).name, tr)])
+        try:
+            subprocess.run([sys.executable, str(HERE/'convert/glb2fbx.py'), t], capture_output=True, timeout=3600)
+        except subprocess.TimeoutExpired: pass
+        for x in pathlib.Path(t).rglob('*.fbx'): put(x.relative_to(t).as_posix(), x.read_bytes())
+
 def run(src, dst, log=lambda s: None):
     z = zipfile.ZipFile(src); out = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED); man = []; count = collections.Counter(); seen = set()
     def put(path, data):
         if path not in seen: seen.add(path); out.writestr(path, data); count[path.split('/')[0] + '/' + path.split('/')[1]] += 1
     names = [n for n in z.namelist() if not n.endswith('/') and not SKIP.search(n) and '..' not in n.split('/')]
+    meshes, anims = [], []
     for i, n in enumerate(names):
         log(f'{i+1}/{len(names)} {n}')
         b = z.read(n); ext = n.rsplit('.', 1)[-1].lower(); rel = n.split('Content/', 1)[-1].lstrip('/'); stem = rel.rsplit('.', 1)[0]
@@ -99,10 +149,13 @@ def run(src, dst, log=lambda s: None):
             if e == 'png' and max(struct.unpack('>II', data[16:24])) <= 256: cat = 'Previews'
             else: cat = {'png': 'Textures', 'jpg': 'Textures', 'exr': 'Textures', 'wav': 'Audio', 'ogg': 'Audio', 'fbx': 'Models'}[e]
             path = f'Converted/{cat}/{stem}{"_%d" % k if k else ""}.{e}'; put(path, data); row['outputs'].append(path)
+        convert_asset(cls, stem, b, meshes, anims, put, row)
         put(f'Needs_Unreal/{cls}/{rel}', b)
         src_files = re.findall(rb'[A-Za-z0-9_ .:/\\-]+\.(?:fbx|FBX|obj|wav|png|tga|psd)', b)
         if src_files: row['imported_from'] = sorted({s.decode('latin1') for s in src_files})
         row['uses'] = sorted({s.decode() for s in re.findall(rb'/Game/[A-Za-z0-9_/]+', b)})
+    log('Building models and characters')
+    build(meshes, anims, put, man)
     log('Converting UE4 animations')
     with tempfile.TemporaryDirectory() as t:
         r = subprocess.run([sys.executable, str(HERE/'convert/anim2bvh.py'), str(src), t], capture_output=True, text=True)
