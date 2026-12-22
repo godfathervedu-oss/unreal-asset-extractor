@@ -11,6 +11,12 @@
 Not converted: Niagara effects, Blueprint and animation graph logic, motion matching, materials' node graphs, packaged games.
 UE4 mesh conversion is unverified. FBX export of large projects can take many minutes.
 
+## On a phone
+- Sort and recover only: https://godfathervedu-oss.github.io/unreal-asset-extractor/
+- Full conversion (GLB/FBX): https://colab.research.google.com/github/godfathervedu-oss/unreal-asset-extractor/blob/main/colab.ipynb
+
+`Reports/all/coverage.json` shows how many animations were found and converted; `manifest.json` lists each failure.
+
 ## Start here: full pipeline (UE4 and UE5)
     pip install pyooz numpy pillow        # plus bpy==4.2.0 on Python 3.11 for FBX
     python extract.py --ui                # web page at http://127.0.0.1:8765

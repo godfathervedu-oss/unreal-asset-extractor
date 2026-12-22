@@ -1,6 +1,6 @@
-"""Batch GLB -> FBX in one Blender session. argv[1]: folder, converted in place."""
+"""Batch GLB -> FBX in one Blender session. argv: GLB files, each converted in place."""
 import os, sys, pathlib, bpy
-for src in pathlib.Path(sys.argv[1]).rglob('*.glb'):
+for src in map(pathlib.Path, sys.argv[1:]):
     try:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bpy.context.scene.render.fps = 30

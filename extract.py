@@ -91,7 +91,22 @@ def convert_asset(cls, stem, b, meshes, anims, put, row):
                 put(f'Analysis/{kind}/{stem}.json', json.dumps(d, indent=1, default=str))
     except Exception as e: row['errors'].append(f'{type(e).__name__}: {e}')
 
+def fbx(t, man, size=25):
+    """GLB -> FBX in small batches, so one hang or crash cannot silently lose the rest."""
+    files = sorted(pathlib.Path(t).rglob('*.glb'))
+    if not files: return
+    if subprocess.run([sys.executable, '-c', 'import bpy'], capture_output=True).returncode:
+        man.append({'file': '(all models)', 'outputs': [], 'errors': ['FBX skipped: bpy is not installed (needs Python 3.11); GLB only']}); return
+    for i in range(0, len(files), size):
+        batch = files[i:i+size]
+        print(f'FBX {i+1}-{i+len(batch)} of {len(files)}', file=sys.stderr, flush=True)
+        try: subprocess.run([sys.executable, str(HERE/'convert/glb2fbx.py'), *map(str, batch)], capture_output=True, timeout=1800)
+        except subprocess.TimeoutExpired: pass
+        for f in batch:
+            if not f.with_suffix('.fbx').exists(): man.append({'file': f.name, 'outputs': [], 'errors': ['FBX export failed; use the GLB']})
+
 def build(meshes, anims, put, man):
+    unmatched = []
     with tempfile.TemporaryDirectory() as t:
         used = set()
         def emit(path, stem, **kw):
@@ -111,11 +126,11 @@ def build(meshes, anims, put, man):
         for stem, tr in anims:
             rig = next((r for r in rigs if len(set(tr) & {n for n, _ in r['bones']}) > .8*len(r['bones'])), None)
             if rig: emit('Converted/Animations', stem, m=scene.boxman(rig['bones'], rig['pose']), bones=rig['bones'], pose=rig['pose'], anims=[(pathlib.PurePosixPath(stem).name, tr)])
+            else: unmatched.append(stem)
         pathlib.Path(t, 'a.glb').unlink(missing_ok=True)   # scratch file, not an output
-        try:
-            subprocess.run([sys.executable, str(HERE/'convert/glb2fbx.py'), t], capture_output=True, timeout=3600)
-        except subprocess.TimeoutExpired: pass
+        fbx(t, man)
         for x in pathlib.Path(t).rglob('*.fbx'): put(x.relative_to(t).as_posix(), x.read_bytes())
+    return unmatched
 
 def run(src, dst, log=lambda s: None):
     z = zipfile.ZipFile(src); out = zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED); man = []; count = collections.Counter(); seen = set()
@@ -156,7 +171,7 @@ def run(src, dst, log=lambda s: None):
         if src_files: row['imported_from'] = sorted({s.decode('latin1') for s in src_files})
         row['uses'] = sorted({s.decode() for s in re.findall(rb'/Game/[A-Za-z0-9_/]+', b)})
     log('Building models and characters')
-    build(meshes, anims, put, man)
+    unmatched = build(meshes, anims, put, man)
     log('Converting UE4 animations')
     with tempfile.TemporaryDirectory() as t:
         r = subprocess.run([sys.executable, str(HERE/'convert/anim2bvh.py'), str(src), t], capture_output=True, text=True)
@@ -166,7 +181,17 @@ def run(src, dst, log=lambda s: None):
             subprocess.run([sys.executable, str(HERE/'convert/bvh2fbx.py'), '--', str(f), str(x)], capture_output=True)
             if x.exists(): put(f'Converted/Animations/{x.name}', x.read_bytes())
     put('Tools/run_in_unreal/ue_export_all.py', (HERE/'ue_export_all.py').read_bytes())
-    summary = {'files': len(names), 'folders': dict(sorted(count.items())), 'errors': sum(len(r['errors']) for r in man)}
+    stems = lambda folder, ext: {p[len(folder):-len(ext)] for p in seen if p.startswith(folder) and p.endswith(ext)}
+    cover = {}
+    for r in man:
+        if 'class' in r: cover.setdefault(r['class'], {'found': 0})['found'] += 1
+    a_glb, a_fbx = stems('Converted/Animations/', '.glb') | stems('Converted/Animations/', '.bvh'), stems('Converted/Animations/', '.fbx')
+    done = {p.rsplit('/', 1)[-1] for p in a_glb}
+    for u in unmatched:
+        if u.rsplit('/', 1)[-1] not in done: man.append({'file': u, 'outputs': [], 'errors': ['animation decoded but not exported: no matching skeletal mesh in the zip']})
+    cover.setdefault('AnimSequence', {'found': 0}).update(converted=len(a_glb), fbx=len(a_fbx))
+    put('Reports/all/coverage.json', json.dumps(cover, indent=1))
+    summary = {'animations': cover['AnimSequence'], 'files': len(names), 'folders': dict(sorted(count.items())), 'errors': sum(len(r['errors']) for r in man)}
     put('Reports/all/manifest.json', json.dumps({'summary': summary, 'files': man}, indent=1)); out.close(); return summary
 
 PAGE = b'''<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>Unreal asset extractor</title>
