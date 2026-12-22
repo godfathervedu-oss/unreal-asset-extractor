@@ -111,6 +111,7 @@ def build(meshes, anims, put, man):
         for stem, tr in anims:
             rig = next((r for r in rigs if len(set(tr) & {n for n, _ in r['bones']}) > .8*len(r['bones'])), None)
             if rig: emit('Converted/Animations', stem, m=scene.boxman(rig['bones'], rig['pose']), bones=rig['bones'], pose=rig['pose'], anims=[(pathlib.PurePosixPath(stem).name, tr)])
+        pathlib.Path(t, 'a.glb').unlink(missing_ok=True)   # scratch file, not an output
         try:
             subprocess.run([sys.executable, str(HERE/'convert/glb2fbx.py'), t], capture_output=True, timeout=3600)
         except subprocess.TimeoutExpired: pass
