@@ -1,4 +1,11 @@
 # Unreal asset extractor
+
+## Start here: full pipeline (UE4 and UE5)
+    pip install pyooz numpy pillow        # plus bpy==4.2.0 on Python 3.11 for FBX
+    python extract.py --ui                # web page at http://127.0.0.1:8765
+    python extract.py project.zip out.zip --json
+Output: `Converted/`, `Already_Portable/`, `Raw_Data/` (unpacked, not yet converted), `Needs_Unreal/`, `Reports/`, `Tools/`.
+UE5 meshes, animations, ragdolls and Blueprint logic are not converted by this pipeline.
 1. Open `index.html` (Chrome or Edge is best; needs internet once for zip.js). Drop your project zip and save the sorted zip.
 2. In Unreal Editor, enable *Python Editor Script Plugin*, then in the Output Log run `py "path/to/ue_export_all.py"`. Results go to `<Project>/AssetExport/`.
 
